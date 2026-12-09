@@ -1,0 +1,11 @@
+From: shipping@example-supplier.invalid
+Subject: Lithium batteries GYD-DXB
+
+Good afternoon,
+
+One box, 35 kg, 60x40x40 cm, lithium ion batteries UN3480, Baku to Dubai.
+Ready for pickup 2026-12-15. Incoterm EXW.
+This is dangerous goods, class 9.
+
+Regards,
+Alex Poe

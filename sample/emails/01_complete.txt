@@ -1,0 +1,15 @@
+From: purchasing@example-airline.invalid
+Subject: Quote request BAK to LHR, spare parts
+
+Hello,
+
+Please quote for the following shipment:
+- Route: Baku (GYD) to London Heathrow (LHR)
+- 3 pieces, total gross weight 240 kg
+- Dimensions: 120 x 80 x 100 cm each
+- Commodity: aircraft spare parts (hydraulic pump assemblies), not dangerous goods
+- Cargo ready on 2026-12-10
+- Incoterm: FCA Baku
+
+Best regards,
+Jane Roe

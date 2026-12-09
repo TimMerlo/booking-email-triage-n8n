@@ -1,0 +1,10 @@
+From: logistics@example-mro.invalid
+Subject: need a price for 2 crates
+
+Hi team,
+
+We need to ship 2 crates from Frankfurt to Baku. Together about 500 lbs.
+Each crate is 40 x 30 x 30 inches. Content: electronic components.
+
+Thanks,
+Sam Doe

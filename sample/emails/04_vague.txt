@@ -1,0 +1,4 @@
+From: someone@example.invalid
+Subject: shipping
+
+Hi, can you ship some stuff to Houston next week? Thanks!
