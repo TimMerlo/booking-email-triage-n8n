@@ -63,3 +63,7 @@ This is a small demo test, not a benchmark. A fair next step is a set of 30 or m
 - Read the real inbox (Gmail or Outlook trigger) instead of a form.
 - A rate lookup so the draft can include a price after approval.
 - A test set of 30 real-style emails and an accuracy score for the extraction.
+
+---
+
+Developed by **Teymur Adigozalov** · [GitHub profile](https://github.com/TimMerlo)
