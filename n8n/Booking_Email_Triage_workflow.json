@@ -1,0 +1,379 @@
+{
+  "name": "Booking Email Triage",
+  "id": "BookingTriage0001",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Booking request triage",
+        "formDescription": "Paste a customer email. The workflow extracts the shipment details, calculates the chargeable weight and prepares a draft reply for review.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "From",
+              "fieldType": "text",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Subject",
+              "fieldType": "text",
+              "requiredField": false
+            },
+            {
+              "fieldLabel": "Email text",
+              "fieldType": "textarea",
+              "requiredField": true
+            }
+          ]
+        },
+        "options": {
+          "path": "booking",
+          "appendAttribution": false
+        }
+      },
+      "id": "d5a7be32-e803-48bc-a02b-2c373a84680f",
+      "name": "Booking email form",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.3,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "3897919d-e534-4dbc-90e7-c9013e452fac",
+              "name": "supabase_url",
+              "value": "https://YOUR-PROJECT-REF.supabase.co",
+              "type": "string"
+            },
+            {
+              "id": "f5f7178e-6def-4d97-9945-f0ecad55cc46",
+              "name": "telegram_chat_id",
+              "value": "YOUR_TELEGRAM_CHAT_ID",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "9f92bed5-0a13-4ced-b360-4b240bc1f755",
+      "name": "Config (edit me)",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Step 1: build the extraction prompt. The LLM only READS the email; all calculations happen in code.\nconst form = $('Booking email form').first().json;\nconst email = { from: form['From'] || '', subject: form['Subject'] || '', text: form['Email text'] || '' };\nconst prompt =\n  'You extract air freight booking request details from an email.\\n' +\n  'Return ONLY one JSON object (no markdown, no comments). Use null for anything the email does not clearly state. Never guess.\\n' +\n  'Keys:\\n' +\n  '- origin (string as written: airport code or city), destination (same)\\n' +\n  '- pieces (integer, total number of packages)\\n' +\n  '- weight: {\"value\": number, \"unit\": \"kg\" or \"lb\"} total gross weight of the whole shipment\\n' +\n  '- dimensions: array of {\"length\": number, \"width\": number, \"height\": number, \"unit\": \"cm\" or \"in\" or \"m\", \"pieces\": integer} one entry per package size\\n' +\n  '- commodity (string)\\n' +\n  '- dangerous_goods: \"yes\" or \"no\" or null (null if the email does not say)\\n' +\n  '- ready_date: \"YYYY-MM-DD\" only if a full date is written, else null\\n' +\n  '- incoterm (string or null)\\n' +\n  'Do not convert units and do not calculate anything.\\n\\n' +\n  'EMAIL SUBJECT: ' + email.subject + '\\nEMAIL TEXT:\\n' + email.text;\nreturn [{ json: { email, llm_body: { model: 'claude-haiku-5-5', max_tokens: 3000, messages: [{ role: 'user', content: prompt }] } } }];"
+      },
+      "id": "43b0887b-18f4-4395-8b04-70de09b89a1e",
+      "name": "Prepare extraction",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "anthropicApi",
+        "options": {},
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.llm_body) }}"
+      },
+      "id": "465fbc3e-7eb1-4b2c-bb84-0ff9f5445c51",
+      "name": "Ask Claude (extract)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        0
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "jsCode": "// Step 2: parse the LLM answer, convert units, calculate chargeable weight, find what is missing.\nconst email = $('Prepare extraction').first().json.email;\nconst resp = $input.first().json;\nconst text = ((resp.content || []).find(b => b.type === 'text') || {}).text || '';\nlet data = null, parse_error = '';\ntry {\n  const m = text.match(/\\{[\\s\\S]*\\}/);            // tolerate ```json fences or a sentence around the JSON\n  data = JSON.parse(m ? m[0] : text);\n} catch (e) { parse_error = 'Could not read the extraction result.'; }\n\nconst num = v => (typeof v === 'number' && isFinite(v) && v > 0) ? v : null;\nconst out = { email, extracted: data, flags: [], missing_fields: [], status: 'extraction_failed' };\nif (data) {\n  const w = data.weight || {};\n  const wv = num(w.value);\n  const gross = wv === null ? null : +(String(w.unit).toLowerCase().startsWith('lb') ? wv * 0.45359237 : wv).toFixed(1);\n  const toCm = { cm: 1, in: 2.54, m: 100 };\n  const lines = Array.isArray(data.dimensions) ? data.dimensions : [];\n  const pieces = Number.isInteger(data.pieces) && data.pieces > 0 ? data.pieces : null;\n  let volCm3 = 0, dimsOk = lines.length > 0;\n  for (const d of lines) {\n    const f = toCm[String(d.unit || 'cm').toLowerCase()];\n    const L = num(d.length), W = num(d.width), H = num(d.height);\n    if (!f || !L || !W || !H) { dimsOk = false; continue; }\n    const n = Number.isInteger(d.pieces) && d.pieces > 0 ? d.pieces : (lines.length === 1 && pieces ? pieces : 1);\n    volCm3 += (L * f) * (W * f) * (H * f) * n;\n  }\n  const volumetric = dimsOk ? +(volCm3 / 6000).toFixed(1) : null;          // IATA standard 6000 cm3 per kg\n  const chargeable = (gross !== null && volumetric !== null) ? Math.ceil(Math.max(gross, volumetric) * 2) / 2 : null;   // rounded up to 0.5 kg\n  const dg = ['yes', 'no'].includes(String(data.dangerous_goods).toLowerCase()) ? String(data.dangerous_goods).toLowerCase() : null;\n  const ready = /^\\d{4}-\\d{2}-\\d{2}$/.test(String(data.ready_date || '')) ? data.ready_date : null;\n  Object.assign(out, {\n    origin: data.origin || null, destination: data.destination || null, pieces, commodity: data.commodity || null,\n    incoterm: data.incoterm || null, dangerous_goods: dg, ready_date: ready,\n    gross_weight_kg: gross, volumetric_weight_kg: volumetric, chargeable_weight_kg: chargeable,\n  });\n  const req = { origin: out.origin, destination: out.destination, pieces, weight: gross, dimensions: dimsOk ? true : null,\n                commodity: out.commodity, dangerous_goods: dg, ready_date: ready };\n  out.missing_fields = Object.keys(req).filter(k => req[k] === null || req[k] === undefined || req[k] === '');\n  out.status = out.missing_fields.length ? 'missing_info' : 'complete';\n  if (dg === 'yes') out.flags.push('Dangerous goods: needs DG review before quoting');\n  if (chargeable !== null && gross !== null && volumetric > gross) out.flags.push('Volumetric weight is higher than gross weight');\n} else {\n  out.missing_fields = ['origin', 'destination', 'pieces', 'weight', 'dimensions', 'commodity', 'dangerous_goods', 'ready_date'];\n  out.flags.push(parse_error);\n}\nreturn [{ json: out }];"
+      },
+      "id": "eb23255b-3979-413c-a72e-45fa0b226b83",
+      "name": "Validate and calculate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Step 3: ask for a short DRAFT reply. It is never sent automatically.\nconst d = $input.first().json;\nconst names = { origin: 'origin', destination: 'destination', pieces: 'number of pieces', weight: 'total weight', dimensions: 'dimensions of each piece',\n                commodity: 'description of the goods', dangerous_goods: 'whether the goods are dangerous goods (yes/no)', ready_date: 'cargo ready date' };\nlet task;\nif (d.status === 'complete') {\n  task = 'Write a short, polite reply that confirms the details we received (route, pieces, weight, goods, ready date) and says a quote will follow. Do NOT mention any price or rate.' +\n         (d.dangerous_goods === 'yes' ? ' The goods are dangerous goods: also ask for the shipper\\'s dangerous goods declaration, the UN number and the safety data sheet.' : '');\n} else {\n  task = 'Write a short, polite reply that asks ONLY for these missing items: ' + d.missing_fields.map(k => names[k] || k).join(', ') + '. Do not ask for anything else and do not mention any price.';\n}\nconst prompt = 'You write replies for a freight forwarder\\'s booking desk. ' + task + ' Maximum 90 words, plain text, no subject line, sign as \"Booking desk\".\\n\\n' +\n  'Sender: ' + d.email.from + '\\nOriginal subject: ' + d.email.subject + '\\nOriginal email:\\n' + d.email.text;\nreturn [{ json: { ...d, llm_body: { model: 'claude-haiku-5-5', max_tokens: 3000, messages: [{ role: 'user', content: prompt }] } } }];"
+      },
+      "id": "cacc89d4-734d-436e-ac23-f42c8b3e6010",
+      "name": "Prepare draft",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "anthropicApi",
+        "options": {},
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.llm_body) }}"
+      },
+      "id": "b4f68168-2c8c-4442-8d56-521ceea60483",
+      "name": "Ask Claude (draft reply)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1440,
+        0
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "jsCode": "// Step 4: build the database record and the Telegram message. If the LLM draft failed, use a template (never empty).\nconst d = $('Prepare draft').first().json;\nconst resp = $input.first().json;\nconst nice = { origin: 'origin', destination: 'destination', pieces: 'number of pieces', weight: 'total weight', dimensions: 'dimensions',\n               commodity: 'goods description', dangerous_goods: 'dangerous goods yes/no', ready_date: 'ready date' };\nconst missingText = d.missing_fields.map(k => nice[k] || k).join(', ');\nconst block = (resp.content || []).find(b => b.type === 'text');\nconst truncated = resp.stop_reason === 'max_tokens';\nlet draft = (!truncated && block && block.text || '').trim();\nconst llm = !!draft;\nif (!draft) draft = d.status === 'complete'\n  ? 'Thank you for your request. We have received the details and will send you a quote shortly.\\nBooking desk'\n  : 'Thank you for your request. To prepare a quote we still need: ' + missingText + '.\\nBooking desk';\n\nconst esc = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst kg = v => v === null || v === undefined ? '-' : v + ' kg';\nconst lines = [\n  `<b>Booking request: ${d.status === 'complete' ? 'complete' : d.status === 'missing_info' ? 'information missing' : 'could not be read'}</b>`,\n  `From: ${esc(d.email.from)}`, `Subject: ${esc(d.email.subject)}`, '',\n  `Route: ${esc(d.origin || '?')} - ${esc(d.destination || '?')}`,\n  `Pieces: ${d.pieces ?? '?'}   Goods: ${esc(d.commodity || '?')}`,\n  `DG: ${d.dangerous_goods || '?'}   Ready: ${d.ready_date || '?'}   Incoterm: ${esc(d.incoterm || '-')}`,\n  `Gross ${kg(d.gross_weight_kg)} | volumetric ${kg(d.volumetric_weight_kg)} | <b>chargeable ${kg(d.chargeable_weight_kg)}</b>`,\n];\nif (d.missing_fields.length) lines.push(`Missing: ${esc(missingText)}`);\nfor (const f of d.flags) lines.push(`Flag: ${esc(f)}`);\nlines.push('', '<b>Draft reply (not sent):</b>', esc(draft.slice(0, 1500)), '', llm ? 'Draft written by Claude. Review before sending.' : 'Draft from template (LLM unavailable). Review before sending.');\n\nconst record = {\n  sender: d.email.from, subject: d.email.subject, raw_email: d.email.text, origin: d.origin ?? null, destination: d.destination ?? null,\n  pieces: d.pieces ?? null, gross_weight_kg: d.gross_weight_kg ?? null, volumetric_weight_kg: d.volumetric_weight_kg ?? null,\n  chargeable_weight_kg: d.chargeable_weight_kg ?? null, commodity: d.commodity ?? null, dangerous_goods: d.dangerous_goods ?? null,\n  ready_date: d.ready_date ?? null, incoterm: d.incoterm ?? null, status: d.status, missing_fields: d.missing_fields, flags: d.flags,\n  draft_reply: draft, extracted: d.extracted ?? null,\n};\nreturn [{ json: { record, telegram_text: lines.join('\\n'), completion_text: `Status: ${d.status}. A draft reply was sent to the booking desk chat for review.` } }];"
+      },
+      "id": "419cc5a7-7129-42e5-bb45-82dfc2e92c47",
+      "name": "Compose record",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1680,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config (edit me)').first().json.supabase_url }}/rest/v1/booking_requests",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "supabaseApi",
+        "options": {},
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Prefer",
+              "value": "return=minimal"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($('Compose record').first().json.record) }}"
+      },
+      "id": "adbf3d31-b28e-440b-bdde-4baa1a36a46a",
+      "name": "Save to Supabase",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1920,
+        -100
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $('Config (edit me)').first().json.telegram_chat_id }}",
+        "text": "={{ $('Compose record').first().json.telegram_text }}",
+        "additionalFields": {
+          "parse_mode": "HTML",
+          "appendAttribution": false
+        }
+      },
+      "id": "5612f36e-b216-4f60-833a-b55f8f759512",
+      "name": "Send to booking desk (Telegram)",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2160,
+        -100
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "operation": "completion",
+        "respondWith": "text",
+        "completionTitle": "Request processed",
+        "completionMessage": "={{ $('Compose record').first().json.completion_text }}",
+        "options": {}
+      },
+      "id": "4459ab98-a908-424e-b054-687751c4e699",
+      "name": "Form completion",
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 2.3,
+      "position": [
+        2400,
+        -100
+      ]
+    }
+  ],
+  "connections": {
+    "Booking email form": {
+      "main": [
+        [
+          {
+            "node": "Config (edit me)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config (edit me)": {
+      "main": [
+        [
+          {
+            "node": "Prepare extraction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare extraction": {
+      "main": [
+        [
+          {
+            "node": "Ask Claude (extract)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask Claude (extract)": {
+      "main": [
+        [
+          {
+            "node": "Validate and calculate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate and calculate": {
+      "main": [
+        [
+          {
+            "node": "Prepare draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare draft": {
+      "main": [
+        [
+          {
+            "node": "Ask Claude (draft reply)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask Claude (draft reply)": {
+      "main": [
+        [
+          {
+            "node": "Compose record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compose record": {
+      "main": [
+        [
+          {
+            "node": "Save to Supabase",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save to Supabase": {
+      "main": [
+        [
+          {
+            "node": "Send to booking desk (Telegram)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send to booking desk (Telegram)": {
+      "main": [
+        [
+          {
+            "node": "Form completion",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}
