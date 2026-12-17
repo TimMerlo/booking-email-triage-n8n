@@ -2,6 +2,14 @@
 
 Turns an unstructured freight booking request into structured data, calculates the chargeable weight, checks what is missing, and prepares a **draft reply for a human to review**. Nothing is sent to the customer automatically. All data in this repository is fake.
 
+## Demo video (1:58)
+
+https://github.com/user-attachments/assets/74f10888-76a0-40bb-91fb-8bbeba7cd5e5
+
+A booking email comes in, Claude extracts the shipment details,
+n8n calculates the chargeable weight and drafts a reply.
+Automation developed by Teymur Adigozalov. Fake data, AI voice.
+
 ## The problem
 
 Forwarders and cargo agents receive many booking and quote requests by email. Each one has to be retyped before anyone can quote: route, pieces, weight, dimensions, goods, dangerous goods, ready date. Details are often missing, units are mixed (kg and lb, cm and inches), and each missing detail costs a back-and-forth email.
