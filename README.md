@@ -4,7 +4,7 @@ Turns an unstructured freight booking request into structured data, calculates t
 
 ## Demo video (1:58)
 
-https://github.com/user-attachments/assets/74f10888-76a0-40bb-91fb-8bbeba7cd5e5
+https://github.com/user-attachments/assets/9e48a579-a535-4706-be12-ec883776ddcb
 
 A booking email comes in, Claude extracts the shipment details,
 n8n calculates the chargeable weight and drafts a reply.
